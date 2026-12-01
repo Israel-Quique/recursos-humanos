@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Exceptions\BiometricoOcupadoException;
+use App\Exceptions\BiometricoReintentoAplazadoException;
 use App\Models\Empleado;
 use App\Support\SucursalNormalizer;
 use Carbon\Carbon;
@@ -127,15 +129,22 @@ class ExtraccionBiometricoZkService
         $timeout = $probeOnly
             ? 20
             : max(5, $requestedTimeout ?? (int) config('biometrico.export_timeout', 180));
-        $lockKey = 'biometrico:extract:' . preg_replace('/[^A-Za-z0-9_-]+/', '_', (string) ($device['ip'] ?? 'sin-ip'));
+        $lockKey = ConexionBiometricoService::claveBloqueoSesion($device);
+        $retryKey = $lockKey.':reintento:'.(int) ($device['port'] ?? 4370);
         $lock = Cache::lock($lockKey, $timeout + 30);
 
         if (!$lock->get()) {
             @unlink($outputPath);
-            throw new \RuntimeException('El biometrico esta siendo leido por otra sincronizacion. Intenta nuevamente en unos segundos.');
+            throw new BiometricoOcupadoException();
         }
 
         try {
+            $retry = $revisarHoraProgramada ? Cache::get($retryKey, []) : [];
+            if (($retry['until'] ?? 0) > now()->timestamp) {
+                $hora = now()->setTimestamp($retry['until'])->format('H:i:s');
+                throw new BiometricoReintentoAplazadoException("Proximo intento automatico a las {$hora}.");
+            }
+
             $sincronizarHora = $sincronizarHora || ($revisarHoraProgramada
                 && (int) ($this->estadoReloj($device)['attempted_at'] ?? 0) <= now()->subHour()->timestamp);
             $process = new Process([
@@ -240,8 +249,19 @@ class ExtraccionBiometricoZkService
                 ]);
             }
 
+            if (!$probeOnly) {
+                Cache::forget($retryKey);
+            }
+
             return $payload;
+        } catch (BiometricoReintentoAplazadoException $exception) {
+            throw $exception;
         } catch (\Throwable $exception) {
+            if ($revisarHoraProgramada) {
+                $failures = min(4, ($retry['failures'] ?? 0) + 1);
+                $retryAt = now()->addMinutes([2, 5, 10, 15][$failures - 1]);
+                Cache::put($retryKey, ['failures' => $failures, 'until' => $retryAt->timestamp], now()->addHour());
+            }
             if ($sincronizarHora) {
                 $this->guardarEstadoReloj($device, ['status' => 'unavailable']);
             }

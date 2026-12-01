@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Exceptions\BiometricoOcupadoException;
+use App\Exceptions\BiometricoReintentoAplazadoException;
 use App\Models\BiometricoDispositivo;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
@@ -107,16 +109,20 @@ class SincronizacionBiometricoService
                 'message' => "Sincronizado correctamente: {$generados} registros generados, {$actualizados} actualizados.",
             ];
         } catch (\Throwable $exception) {
-            if ($storedDevice) {
+            $status = match (true) {
+                $exception instanceof BiometricoOcupadoException => 'ocupado',
+                $exception instanceof BiometricoReintentoAplazadoException => 'aplazado',
+                default => 'error',
+            };
+            if ($storedDevice && $status === 'error') {
                 $storedDevice->forceFill([
-                    'last_seen_at' => null,
                     'last_error' => $exception->getMessage(),
                 ])->save();
             }
 
             return [
                 'device' => $device['branch'] ?? ($device['ip'] ?? 'Biometrico'),
-                'status' => 'error',
+                'status' => $status,
                 'imported' => 0,
                 'updated' => 0,
                 'created' => 0,

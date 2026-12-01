@@ -4,10 +4,16 @@ namespace App\Services;
 
 use App\Models\BiometricoDispositivo;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
 
 class ConexionBiometricoService
 {
+    public static function claveBloqueoSesion(array $device): string
+    {
+        return 'biometrico:extract:' . preg_replace('/[^A-Za-z0-9_-]+/', '_', trim((string) ($device['ip'] ?? 'sin-ip')));
+    }
+
     public function dispositivosConfigurados(): array
     {
         return $this->configuredDevices();
@@ -199,7 +205,7 @@ class ConexionBiometricoService
     {
         $liveProbe = $probe ? $this->verificarConexion($device, $this->statusProbeTimeout()) : null;
 
-        if ($liveProbe && $liveProbe['connected']) {
+        if ($liveProbe && ($liveProbe['connected'] || ($liveProbe['busy'] ?? false))) {
             return $liveProbe;
         }
 
@@ -214,7 +220,10 @@ class ConexionBiometricoService
 
         if ($lastError !== '') {
             $connected = false;
-            $label = 'Desconectado | ' . $lastError;
+            $label = 'Ultimo intento fallido | ' . $lastError;
+            if ($lastSeenAt) {
+                $label .= ' | Ultimo contacto: ' . Carbon::parse($lastSeenAt)->format('d/m/Y H:i');
+            }
         } elseif ($lastSeenAt) {
             $connected = true;
             $label = 'Ultima verificacion ' . Carbon::parse($lastSeenAt)->format('d/m/Y H:i');
@@ -243,7 +252,26 @@ class ConexionBiometricoService
         $ip = $device['ip'];
         $port = max(1, (int) ($device['port'] ?? 4370));
         $timeout = max(0.5, $timeout ?? (float) config('biometrico.timeout', 2));
-        return $this->probeDeviceTcp($device, $ip, $port, $timeout);
+        $lock = Cache::lock(self::claveBloqueoSesion($device), (int) ceil($timeout) + 30);
+        if (!$lock->get()) {
+            return [
+                'id' => $device['id'] ?? null,
+                'department' => $device['department'],
+                'branch' => $device['branch'],
+                'ip' => $ip,
+                'port' => $port,
+                'connection_mode' => $device['connection_mode'] ?? 'TCP/IP',
+                'connected' => false,
+                'busy' => true,
+                'last_sync' => 'Ocupado | Otro proceso de este sistema esta usando el biometrico. Espera a que termine.',
+            ];
+        }
+
+        try {
+            return $this->probeDeviceTcp($device, $ip, $port, $timeout);
+        } finally {
+            $lock->release();
+        }
     }
 
     private function probeDeviceTcp(array $device, string $ip, int $port, float $timeout): array
@@ -290,6 +318,10 @@ class ConexionBiometricoService
 
     private function persistProbeResult(array $device, array $probe): void
     {
+        if ($probe['busy'] ?? false) {
+            return;
+        }
+
         $deviceId = $device['id'] ?? null;
         $ip = trim((string) ($device['ip'] ?? ''));
 
@@ -305,9 +337,9 @@ class ConexionBiometricoService
             return;
         }
 
-        $storedDevice->forceFill([
-            'last_seen_at' => $probe['connected'] ? now() : null,
-            'last_error' => $probe['connected'] ? null : ($probe['last_sync'] ?? 'No fue posible conectar'),
-        ])->save();
+        $storedDevice->forceFill($probe['connected']
+            ? ['last_seen_at' => now(), 'last_error' => null]
+            : ['last_error' => $probe['last_sync'] ?? 'No fue posible conectar']
+        )->save();
     }
 }

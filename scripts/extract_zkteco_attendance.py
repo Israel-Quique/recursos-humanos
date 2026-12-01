@@ -123,6 +123,7 @@ def main():
 
     for attempt in attempts:
         conn = None
+        zk = None
         transport = "udp" if attempt["force_udp"] else "tcp"
         stage = "conexion"
         try:
@@ -191,13 +192,25 @@ def main():
                     conn.disconnect()
                 except Exception:
                     pass
+            # pyzk no cierra el socket si connect/disconnect falla.
+            # No enviar CMD_EXIT cuando connect no confirmo una sesion propia.
+            sock = getattr(zk, "_ZK__sock", None)
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
 
     failed_read = next((error for error in reversed(errors) if error["stage"] != "conexion"), None)
     message = (
         "La sesion ZKTeco se abrio, pero no se pudo completar la lectura de "
         + failed_read["stage"]
         + ". Revisa el tiempo de espera de lectura y si otro programa esta consultando el reloj."
-        if failed_read else "No se pudo abrir una sesion ZKTeco con el equipo."
+        if failed_read else (
+            "No se pudo abrir una sesion ZKTeco con el equipo. "
+            "Puede estar ocupado por otro programa, tener una contrasena de comunicacion distinta "
+            "o un problema de red. No se puede confirmar una conexion externa desde este sistema."
+        )
     )
     output_path.write_text(
         json.dumps(

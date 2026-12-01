@@ -91,6 +91,25 @@ class ExtractorZktecoTest(unittest.TestCase):
         self.assertFalse(resultado["ok"])
         self.assertEqual(["tcp", "udp"], [intento["transport"] for intento in resultado["attempts"]])
 
+    def test_conexion_fallida_cierra_socket_sin_desconectar_sesion_ajena(self):
+        self.zk.return_value.connect.side_effect = TimeoutError("Sin respuesta")
+        codigo, resultado = self.ejecutar()
+        self.assertEqual(1, codigo)
+        self.assertEqual(2, self.zk.return_value._ZK__sock.close.call_count)
+        self.zk.return_value.disconnect.assert_not_called()
+        self.assertIn('No se puede confirmar una conexion externa', resultado['message'])
+
+    def test_desconexion_fallida_cierra_socket_de_todos_modos(self):
+        cliente = self.zk.return_value
+        cliente.connect.return_value = cliente
+        cliente.get_users.return_value = []
+        cliente.get_attendance.return_value = []
+        cliente.disconnect.side_effect = TimeoutError("Sin respuesta al cerrar")
+        codigo, _ = self.ejecutar()
+        self.assertEqual(0, codigo)
+        cliente.disconnect.assert_called_once()
+        cliente._ZK__sock.close.assert_called_once()
+
     def test_sincronizar_tras_reinicio_ajusta_solo_la_hora(self):
         conexion = self.zk.return_value.connect.return_value
         conexion.get_users.return_value = []

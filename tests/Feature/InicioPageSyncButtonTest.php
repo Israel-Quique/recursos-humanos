@@ -54,6 +54,7 @@ class InicioPageSyncButtonTest extends TestCase
 
     public function test_el_panel_muestra_la_ultima_hora_y_sincroniza_el_equipo_registrado(): void
     {
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-16T12:31:31-04:00'));
         $this->actingAs($this->crearUsuarioConPermisos());
         $device = $this->registrarReloj();
         $equipo = hash('sha256', $device->ip.':4370');
@@ -70,7 +71,8 @@ class InicioPageSyncButtonTest extends TestCase
 
         Livewire::test(InicioPage::class)
             ->assertSee('Relojes biométricos')
-            ->assertSee('16/11/2026')->assertSee('12:30:00')
+            ->assertSee('16/11/2026 12:31:30')
+            ->assertSee('Última lectura: 16/11/2026 12:30:01')
             ->assertSee('Hora sincronizada')
             ->call('sincronizarHoraTrasReinicio', $equipo)
             ->assertSee('Hora sincronizada');

@@ -235,7 +235,7 @@
     <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
       <div>
         <h2 id="relojes-title" class="text-base font-bold text-slate-900">Relojes biométricos</h2>
-        <p class="mt-0.5 text-xs text-slate-600">Última hora del equipo · Ajuste programado cada hora</p>
+        <p class="mt-0.5 text-xs text-slate-600">Hora estimada desde la última lectura · Ajuste programado cada hora</p>
       </div>
       @can('importar biometria')
         @if($relojes->isNotEmpty())
@@ -254,6 +254,9 @@
           $lectura = $reloj['hora'];
           $horaEquipo = isset($lectura['device_time']) ? \Carbon\Carbon::parse($lectura['device_time']) : null;
           $horaConsulta = isset($lectura['checked_at']) ? \Carbon\Carbon::parse($lectura['checked_at'])->timezone(config('app.timezone')) : null;
+          $horaEstimada = $horaEquipo && $horaConsulta
+            ? $horaEquipo->copy()->addSeconds(max(0, now()->timestamp - $horaConsulta->timestamp))
+            : null;
           [$estado, $colorEstado] = match ($lectura['status'] ?? null) {
             'adjusted' => ['Hora sincronizada', 'text-emerald-800'],
             'in_sync' => ['En hora', 'text-emerald-800'],
@@ -266,7 +269,35 @@
           <div class="min-w-0">
             <p class="break-words text-sm font-semibold leading-tight text-slate-900">{{ $reloj['sucursal'] }}</p>
             <div class="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs leading-tight">
-              @if($horaEquipo)
+              @if($horaEstimada)
+                <time wire:key="hora-estimada-{{ $id }}-{{ $horaConsulta->timestamp }}-{{ $horaEquipo->timestamp }}" wire:ignore
+                  data-hora-inicial="{{ $horaEstimada->getTimestampMs() }}"
+                  data-zona="{{ config('app.timezone') }}"
+                  datetime="{{ $horaEstimada->toIso8601String() }}"
+                  title="Última lectura: {{ $horaConsulta->format('d/m/Y H:i:s') }}"
+                  x-data="{
+                    intervalo: null,
+                    init() {
+                      const inicio = Date.now()
+                      const horaInicial = Number(this.$el.dataset.horaInicial)
+                      const formato = new Intl.DateTimeFormat('es-BO', {
+                        timeZone: this.$el.dataset.zona,
+                        day: '2-digit', month: '2-digit', year: 'numeric',
+                        hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+                      })
+                      const actualizar = () => {
+                        const hora = new Date(horaInicial + Date.now() - inicio)
+                        this.$el.textContent = formato.format(hora).replace(',', '')
+                        this.$el.dateTime = hora.toISOString()
+                      }
+                      this.intervalo = setInterval(actualizar, 1000)
+                    },
+                    destroy() { clearInterval(this.intervalo) },
+                  }"
+                  class="whitespace-nowrap tabular-nums text-slate-700">
+                  {{ $horaEstimada->format('d/m/Y H:i:s') }}
+                </time>
+              @elseif($horaEquipo)
                 <time datetime="{{ $horaEquipo->toIso8601String() }}" class="whitespace-nowrap tabular-nums text-slate-700">
                   {{ $horaEquipo->format('d/m/Y H:i:s') }}
                 </time>
